@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><title>Demo host · MCP Apps</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark}body{margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif;
+background:light-dark(#f5f7f9,#0f141a);color:light-dark(#1b2433,#e6eaf0)}
+form{display:flex;gap:8px;margin-bottom:12px}h1{font-size:16px;margin:0 0 10px}
+input,button{font:inherit;padding:6px 10px}
+iframe{width:100%;height:300px;border:1px solid light-dark(#d9dfe7,#313a46);border-radius:8px;
+background:light-dark(#fff,#161b22)}
+</style></head><body>
+<h1>Demo host: gọi tool review_case</h1>
+<form id="f"><input id="case" aria-label="case_id" value="L3A_MOCK_024"><button>Gọi tool</button>
+<span id="msg" role="status"></span></form><div id="view"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let frame = null, pendingResult = null, args = null;
+const toView = m => frame.contentWindow.postMessage({jsonrpc: "2.0", ...m}, "*");
+async function call(name, args, by) {
+  const r = await fetch("/call", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({name, arguments: args, by})});
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error);
+  return body;
+}
+$("f").addEventListener("submit", async e => {
+  e.preventDefault(); $("msg").textContent = "";
+  try {
+    args = {case_id: $("case").value.trim()};
+    const {result, html} = await call("review_case", args, "model");
+    pendingResult = result;
+    frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");  // opaque origin: no access to this page
+    frame.title = "case-review"; frame.srcdoc = html;
+    $("view").replaceChildren(frame);
+  } catch (err) { $("msg").textContent = err.message; }
+});
+window.addEventListener("message", async event => {
+  if (!frame || event.source !== frame.contentWindow) return;
+  const m = event.data;
+  if (m?.jsonrpc !== "2.0") return;
+  if (m.method === "ui/initialize")
+    toView({id: m.id, result: {protocolVersion: "2026-01-26", hostCapabilities: {serverTools: {}},
+      hostInfo: {name: "demo-host", version: "1.0.0"},
+      hostContext: {theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"}}});
+  else if (m.method === "ui/notifications/initialized") {
+    toView({method: "ui/notifications/tool-input", params: {arguments: args}});
+    toView({method: "ui/notifications/tool-result", params: pendingResult});
+  } else if (m.method === "ui/notifications/size-changed")
+    frame.style.height = Math.min(m.params.height + 4, 4000) + "px";
+  else if (m.method === "tools/call") {
+    try { toView({id: m.id, result: (await call(m.params.name, m.params.arguments, "app")).result}); }
+    catch (err) { toView({id: m.id, error: {code: -32000, message: err.message}}); }
+  } else if (m.id !== undefined && m.method)
+    toView({id: m.id, error: {code: -32601, message: "Method not found"}});
+});
+</script></body></html>

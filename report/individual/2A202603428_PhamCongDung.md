@@ -106,10 +106,26 @@ Bài là **mô phỏng**; các kết quả trên không suy ra được cho hệ
 
 ## 5. Ghi nhận hỗ trợ
 
-- **AI**: Claude Code (Claude Opus 5.5) viết `src/student_agent/workflow.py`, `ARCHITECTURE.md`, dự đoán ở mục 0 và bản thảo báo cáo này; chạy các thí nghiệm. Toàn bộ số đo do `day24 run` và `day24 simulate` trên máy tôi sinh ra.
+- **AI**: Claude Code (Claude Opus 5.5) viết `src/student_agent/workflow.py`, `ARCHITECTURE.md`, phần bonus trong `advanced/`, dự đoán ở mục 0 và bản thảo báo cáo này; chạy các thí nghiệm. Toàn bộ số đo do `day24 run` và `day24 simulate` trên máy tôi sinh ra.
 - **Tài liệu**: README, `docs/GUIDE.md`, `docs/resilience.md`, `docs/mock-server.md`, RUBRIC, RULES của repo; nội dung policy lấy qua `get_policy`.
 - **Người đã trao đổi**: không ghi nhận ai trong quá trình làm cùng AI.
 
-## 6. Bonus (nếu làm)
+## 6. Bonus
 
-Không làm.
+Làm cả hai bài, trong `advanced/`; cách chạy và trả lời câu hỏi thảo luận ở [advanced/README.md](../../advanced/README.md). Test: `pytest -q advanced`, 25 test đạt. `workflow.py` không đổi.
+
+### 6.1 MCP Apps (`advanced/case_review/`)
+
+Server `case-review` có `review_case` gắn giao diện `ui://case-review/review.html` và `flag_case` chỉ UI gọi được. Test bằng client in-process: metadata của tool, MIME, phát hiện ref không liên kết, chặn `../secrets`, đánh dấu 2 lần chỉ ghi 1 dòng.
+
+Demo: duyệt 3 case (`L3A_MOCK_007`, `L3A_MOCK_022`, `L3A_MOCK_024`) và đánh dấu `L3A_MOCK_024` là `RESPONSIBILITY_UNCLEAR`. Host demo là trang tối thiểu tự viết theo giao thức; chưa thử với `basic-host` của ext-apps. Chạy thật mới lộ một lỗi mà test không thấy: iframe sandbox chặn submit form, nên nút đánh dấu được đổi sang sự kiện click.
+
+![Duyệt case L3A_MOCK_024 trong host demo](../../advanced/screenshots/mcp-apps-L3A_MOCK_024.png)
+
+### 6.2 AG-UI (`advanced/agui_app/`)
+
+Chạy chính `solve_case` và stream qua SSE; test thứ tự sự kiện, dựng lại state từ JSON Patch, chat cùng thread, `RUN_ERROR`, huỷ khi đóng tab.
+
+Demo với `--fault-rate 0.05`, case `L3A_MOCK_013`: `get_payments` lỗi, được retry 1 lần và vẫn ra `duplicate_charge`.
+
+![Timeline và chat của L3A_MOCK_013](../../advanced/screenshots/agui.png)

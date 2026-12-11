@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><title>Duyệt case</title>
+<style>
+:root{color-scheme:light dark;--fg:light-dark(#1b2433,#e6eaf0);--mut:light-dark(#5b6678,#9aa5b5);
+--bg:light-dark(#fff,#161b22);--line:light-dark(#d9dfe7,#313a46);--acc:light-dark(#1f5fa8,#7db4f0);
+--bad:light-dark(#b3261e,#ff8a80);--ok:light-dark(#1d6b43,#6fd3a0)}
+*{box-sizing:border-box}body{margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif;
+color:var(--fg);background:var(--bg)}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px}.mut{color:var(--mut)}
+.top{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:10px}
+.top div{border:1px solid var(--line);border-radius:6px;padding:8px}.top b{display:block}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px 8px 4px 0;
+border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+th{color:var(--mut);font-weight:500}.bad{color:var(--bad)}.ok{color:var(--ok)}
+code{font:12px ui-monospace,Consolas,monospace}.wrap{overflow-x:auto}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button,select{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;
+background:var(--bg);color:var(--fg)}button{border-color:var(--acc);color:var(--acc);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+</style></head><body><main id="app"><p class="mut">Đang chờ dữ liệu case…</p></main>
+<script>
+"use strict";
+const host = window.parent, pending = new Map();
+let nextId = 1;
+const post = m => host.postMessage({jsonrpc: "2.0", ...m}, "*");  // no secrets go through here
+const notify = (method, params = {}) => post({method, params});
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = nextId++; pending.set(id, {resolve, reject}); post({id, method, params});
+});
+// Every value is rendered with textContent, so case data can never become markup.
+const el = (tag, text, cls) => {
+  const n = document.createElement(tag);
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (cls) n.className = cls;
+  return n;
+};
+const table = (heads, rows) => {
+  const t = el("table"), tr = el("tr"), wrap = el("div", null, "wrap");
+  heads.forEach(h => tr.append(el("th", h))); t.append(tr);
+  rows.forEach(r => { const row = el("tr");
+    r.forEach(c => { const td = el("td"); td.append(c instanceof Node ? c : el("span", c));
+      row.append(td); }); t.append(row); });
+  wrap.append(t); return wrap;
+};
+const brl = v => Number(v).toFixed(2) + " BRL";
+
+function render(d) {
+  const app = document.getElementById("app"), a = d.assessment, f = d.financial_resolution;
+  app.replaceChildren(el("h1", d.case_id));
+  const top = el("div", null, "top");
+  [["Vấn đề chính", a.primary_issue], ["Trạng thái", a.case_status],
+   ["Độ tin cậy", a.confidence], ["Tiền hoàn", brl(f.recommended_refund_brl)],
+   ["Bên chịu trách nhiệm", d.responsible_parties.map(p => p.party_type).join(", ") || "Không có"]
+  ].forEach(([k, v]) => { const x = el("div"); x.append(el("span", k, "mut"), el("b", v));
+    top.append(x); });
+  app.append(top, el("h2", "Đánh dấu cần xem lại"));
+
+  const form = el("div", null, "actions"), sel = el("select"), btn = el("button", "Đánh dấu"), msg = el("span");
+  sel.setAttribute("aria-label", "Lý do");
+  [["RESPONSIBILITY_UNCLEAR", "Chưa rõ bên chịu trách nhiệm"], ["REFUND_AMOUNT_CHECK",
+   "Kiểm lại tiền hoàn"], ["DATA_CONFLICT_CHECK", "Kiểm lại xung đột nguồn"],
+   ["EVIDENCE_MISSING", "Thiếu bằng chứng"]].forEach(([v, t]) => {
+    const o = el("option", t); o.value = v; sel.append(o); });
+  msg.setAttribute("role", "status");
+  if (d.flags.length) msg.textContent = "Đã đánh dấu: " + d.flags.join(", ");
+  // Click, not form submit: hosts may sandbox the view without allow-forms.
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const r = await request("tools/call",
+        {name: "flag_case", arguments: {case_id: d.case_id, reason_code: sel.value}});
+      if (r.isError) throw new Error(r.content?.[0]?.text || "lỗi");
+      msg.className = "ok";
+      msg.textContent = (r.structuredContent.created ? "Đã đánh dấu: " : "Đã có sẵn: ") + sel.value;
+    } catch (err) { msg.className = "bad"; msg.textContent = "Không đánh dấu được: " + err.message; }
+    btn.disabled = false;
+  });
+  form.append(sel, btn, msg); app.append(form);
+
+  if (f.refund_lines.length) app.append(el("h2", "Các dòng hoàn tiền"),
+    table(["Lý do", "Số tiền", "Đối tượng"],
+      f.refund_lines.map(l => [l.reason_code, brl(l.amount_brl), el("code", l.entity_id)])));
+  if (d.data_conflicts.length) app.append(el("h2", "Xung đột nguồn"),
+    table(["Trường", "Các nguồn", "Nguồn được chọn", "Luật"], d.data_conflicts.map(c =>
+      [c.field, c.sources.join(", "), c.selected_source, c.resolution_code])));
+  app.append(el("h2", "Bằng chứng"), table(["evidence_ref", "Agent đã dùng"], d.evidence.map(e =>
+    [el("code", e.evidence_ref),
+     e.linked ? e.consumed_by.join(", ") : el("span", "không liên kết", "bad")])));
+  app.append(el("h2", "Timeline"), table(["Giờ (UTC)", "Actor", "Sự kiện", "Chi tiết"],
+    d.timeline.map(e => [e.occurred_at.slice(11, 23), e.actor, e.event_type,
+      [e.target && "→ " + e.target, e.tool_name, e.decision_code].filter(Boolean).join(" · ")])));
+}
+
+window.addEventListener("message", event => {
+  if (event.source !== host) return;
+  const m = event.data;
+  if (!m || m.jsonrpc !== "2.0") return;
+  if (m.method === "ui/notifications/tool-result") {
+    const p = m.params;
+    if (p.isError || !p.structuredContent?.assessment)
+      document.getElementById("app").replaceChildren(
+        el("p", p.content?.[0]?.text || "Không có dữ liệu", "bad"));
+    else render(p.structuredContent);
+  } else if (m.method === "ui/notifications/host-context-changed") theme(m.params);
+  else if (m.method === "ping" || m.method === "ui/resource-teardown") post({id: m.id, result: {}});
+  else if (m.method && m.id !== undefined)
+    post({id: m.id, error: {code: -32601, message: "Method not found"}});
+  else if (pending.has(m.id)) {
+    const {resolve, reject} = pending.get(m.id); pending.delete(m.id);
+    m.error ? reject(new Error(m.error.message)) : resolve(m.result);
+  }
+});
+const theme = c => { if (c?.theme) document.documentElement.style.colorScheme = c.theme; };
+new ResizeObserver(() => notify("ui/notifications/size-changed", {
+  width: Math.ceil(document.documentElement.scrollWidth),
+  height: Math.ceil(document.body.getBoundingClientRect().height)})).observe(document.body);
+request("ui/initialize", {protocolVersion: "2026-01-26", appCapabilities: {},
+  appInfo: {name: "case-review", version: "1.0.0"}})
+  .then(r => { theme(r.hostContext); notify("ui/notifications/initialized"); })
+  .catch(e => document.getElementById("app").replaceChildren(el("p", e.message, "bad")));
+</script></body></html>

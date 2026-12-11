@@ -24,6 +24,7 @@ data/
 case-set.json
 inputs/*
 !inputs/.gitkeep
+review/
 outputs/*
 !outputs/.gitkeep
 traces/*

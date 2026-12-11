@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><title>Điều tra khiếu nại</title><link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--fg:light-dark(#1b2433,#e6eaf0);--mut:light-dark(#5b6678,#9aa5b5);
+--bg:light-dark(#f5f7f9,#0f141a);--card:light-dark(#fff,#161b22);--line:light-dark(#d9dfe7,#313a46);
+--acc:light-dark(#1f5fa8,#7db4f0);--bad:light-dark(#b3261e,#ff8a80);--ok:light-dark(#1d6b43,#6fd3a0);
+--warn:light-dark(#8a5a00,#f0b95b)}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:var(--fg);
+background:var(--bg);height:100vh;display:flex;flex-direction:column}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 16px;
+border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0 8px 0 0}h2{font-size:14px;margin:0 0 8px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:3fr 2fr;gap:12px;padding:12px 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;
+display:flex;flex-direction:column;min-height:0}
+#timeline,#chat{flex:1;overflow:auto;min-height:0}
+@media(max-width:760px){body{height:auto}main{grid-template-columns:1fr}#timeline,#chat{max-height:60vh}}
+.row{display:grid;grid-template-columns:112px 1fr;gap:10px;padding:5px 0;
+border-bottom:1px solid var(--line)}.row>*{overflow-wrap:anywhere}
+.mut{color:var(--mut)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+code{font:12px ui-monospace,Consolas,monospace}
+.msg{margin:0 0 8px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);
+width:fit-content;max-width:92%;overflow-wrap:anywhere}.user{margin-left:auto;border-color:var(--acc)}
+form{display:flex;gap:8px;margin-top:8px}header form{margin:0}
+input,button{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:6px;
+background:var(--bg);color:var(--fg)}#ask input{flex:1;min-width:0}
+button{border-color:var(--acc);color:var(--acc);cursor:pointer}button:disabled{opacity:.5}
+#steps{min-height:20px;margin-bottom:6px}
+</style></head><body>
+<header><h1>Điều tra khiếu nại</h1>
+<form id="start"><input id="case" list="cases" aria-label="Mã case" placeholder="Mã case" required>
+<datalist id="cases"></datalist><button>Điều tra</button></form>
+<span id="status" role="status" class="mut">Chọn một case để bắt đầu</span></header>
+<main><section><h2>Timeline điều tra</h2><div id="steps" class="mut"></div><div id="timeline"></div>
+</section><section><h2>Hỏi về kết quả</h2><div id="chat" aria-live="polite"></div>
+<form id="ask"><input id="q" aria-label="Câu hỏi" placeholder="Ví dụ: hoàn bao nhiêu?" required>
+<button>Gửi</button></form></section></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), threadId = crypto.randomUUID();
+let state = {}, messages = [], busy = false;
+const el = (tag, text, cls) => { const n = document.createElement(tag);
+  if (text != null) n.textContent = String(text); if (cls) n.className = cls; return n; };
+
+// JSON Patch: the operations this backend sends (add, replace, remove).
+function patch(doc, ops) {
+  for (const {op, path, value} of ops) {
+    const keys = path.slice(1).split("/").map(k => k.replace(/~1/g, "/").replace(/~0/g, "~"));
+    const last = keys.pop(), at = keys.reduce((o, k) => o[k], doc);
+    if (Array.isArray(at)) {
+      const i = last === "-" ? at.length : Number(last);
+      at.splice(i, op === "add" ? 0 : 1, ...(op === "remove" ? [] : [value]));
+    } else if (op === "remove") delete at[last];
+    else at[last] = value;
+  }
+}
+
+const tools = new Map(), steps = new Set();
+function row(when, nodes) {
+  const r = el("div", null, "row"), d = el("div"), t = $("timeline");
+  d.append(...nodes); r.append(el("span", when, "mut"), d);
+  t.append(r); t.scrollTop = t.scrollHeight;
+}
+function showEntry(e) {
+  const detail = [e.target && "→ " + e.target, e.decision_code].filter(Boolean).join(" · ");
+  row(e.occurred_at.slice(11, 23), [el("b", e.actor + " "), el("span", e.event_type + " "),
+    el("span", detail, "mut")]);
+}
+function showStatus() {
+  const s = state.status;
+  $("status").textContent = s === "done"
+    ? `${state.case_id}: ${state.output.assessment.primary_issue}` : s ? "Đang điều tra…" : "";
+  $("status").className = s === "done" ? "ok" : "mut";
+}
+function bubble(role, text) {
+  const b = el("p", text, "msg " + role);
+  $("chat").append(b); $("chat").scrollTop = $("chat").scrollHeight; return b;
+}
+const bubbles = {};
+
+const handlers = {
+  STATE_SNAPSHOT(e) { state = e.snapshot;
+    if (state.status === "running") { $("timeline").replaceChildren(); tools.clear(); }
+    showStatus(); },
+  STATE_DELTA(e) { patch(state, e.delta);
+    for (const o of e.delta) if (o.path === "/timeline/-") showEntry(o.value);
+    showStatus(); },
+  STEP_STARTED(e) { steps.add(e.stepName); showSteps(); },
+  STEP_FINISHED(e) { steps.delete(e.stepName); showSteps(); },
+  TOOL_CALL_START(e) { const s = el("span", " đang gọi…", "mut");
+    row("MCP tool", [el("code", e.toolCallName), s]); tools.set(e.toolCallId, s); },
+  TOOL_CALL_RESULT(e) { const r = JSON.parse(e.content), s = tools.get(e.toolCallId);
+    s.className = r.error ? "bad" : r.retries ? "warn" : "ok";
+    s.textContent = (r.error ? ` lỗi: ${r.error}` : r.found ? " có dữ liệu" : " không tìm thấy")
+      + (r.retries ? ` (đã thử lại ${r.retries} lần)` : ""); },
+  TEXT_MESSAGE_START(e) { bubbles[e.messageId] = bubble("assistant", ""); },
+  TEXT_MESSAGE_CONTENT(e) { bubbles[e.messageId].textContent += e.delta; },
+  TEXT_MESSAGE_END(e) { messages.push({id: e.messageId, role: "assistant",
+    content: bubbles[e.messageId].textContent}); },
+  RUN_ERROR(e) { $("status").textContent = "Lỗi: " + e.message; $("status").className = "bad"; }
+};
+function showSteps() {
+  $("steps").textContent = steps.size ? "Đang chạy: " + [...steps].join(", ") : "";
+}
+
+async function run(text, props = {}) {
+  if (busy) return;
+  busy = true; document.querySelectorAll("button").forEach(b => { b.disabled = true; });
+  messages.push({id: crypto.randomUUID(), role: "user", content: text}); bubble("user", text);
+  let ended = false;
+  try {
+    const res = await fetch("/agent", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({threadId, runId: crypto.randomUUID(), messages, state: {}, tools: [],
+        context: [], forwardedProps: props})});
+    if (!res.ok) throw new Error("máy chủ trả " + res.status);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += value;
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const data = buffer.slice(0, cut).split("\n").filter(l => l.startsWith("data:"))
+          .map(l => l.slice(5).trimStart()).join("\n");
+        buffer = buffer.slice(cut + 2);
+        if (!data) continue;
+        const event = JSON.parse(data);
+        if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") ended = true;
+        handlers[event.type]?.(event);
+      }
+    }
+    if (!ended) throw new Error("kết nối bị ngắt giữa chừng");
+  } catch (err) { handlers.RUN_ERROR({message: err.message}); }
+  steps.clear(); showSteps();
+  busy = false; document.querySelectorAll("button").forEach(b => { b.disabled = false; });
+}
+$("start").addEventListener("submit", e => { e.preventDefault();
+  const id = $("case").value.trim(); run("Điều tra " + id, {case_id: id}); });
+$("ask").addEventListener("submit", e => { e.preventDefault();
+  const q = $("q").value.trim(); if (q && !busy) { $("q").value = ""; run(q); } });
+fetch("/api/cases").then(r => r.json()).then(ids => ids.forEach(id => {
+  const o = el("option"); o.value = id; $("cases").append(o); }));
+</script></body></html>
